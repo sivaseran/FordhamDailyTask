@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <!-- Fordham Daily Task V4.0 --><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0F1B2D">
-<title>Fordham - Manager</title><link rel="manifest" href="/FordhamDailyTask/manifest.json"><link rel="apple-touch-icon" href="/FordhamDailyTask/icons/general-192.png"><link rel="stylesheet" href="css/style.css?v=4.5.13"></head>
+<title>Fordham - Manager</title><link rel="manifest" href="/FordhamDailyTask/manifest.json"><link rel="apple-touch-icon" href="/FordhamDailyTask/icons/general-192.png"><link rel="stylesheet" href="css/style.css?v=4.5.25"></head>
 <body class="nt-theme nt-manager-desktop">
 <header class="topbar">
   <div class="brand"><div class="brand-mark">FD</div><div class="brand-text"><div class="brand-kicker">Fordham</div><h1>Operations</h1><p>Manager Control</p></div></div>
@@ -14,7 +14,8 @@
   <button data-section="people">People & PINs</button>
   <button data-section="availability">Staff Availability</button>
   <button data-section="cover">Shift Cover</button>
-  <button data-section="reports">Reports</button>
+  <button data-section="reports">Operations Reports</button>
+  <button data-section="foodSafetyReports">Food Safety Reports</button>
   <button data-section="hotfood">Hot Food / Compliance</button>
 </nav>
 
@@ -533,6 +534,23 @@
 </section>
 
 
+<section id="foodSafetyReports" class="manager-section" hidden>
+ <div class="card elevated nt-new-report-shell">
+  <div class="section-intro"><div><span class="eyebrow">Manager only · Food safety records</span><h2>Weekly Reports &amp; Record Search</h2><p class="muted">Four separate printable weekly reports. Starred reference values are not actual measurements.</p></div></div>
+  <nav class="report-tabs nt-report-tabs" aria-label="Weekly report types">
+   <button type="button" class="active" data-nt-report="hot">Hot Food Weekly</button>
+   <button type="button" data-nt-report="comp">Compliance Weekly</button>
+   <button type="button" data-nt-report="hotExceptions">Hot Food Exceptions</button>
+   <button type="button" data-nt-report="compExceptions">Compliance Exceptions</button>
+   <button type="button" data-nt-report="search">Search Records</button>
+  </nav>
+  <div class="nt-report-controls"><button id="ntReportsPrevious" type="button" class="btn secondary small">‹ Previous</button><label>Period <select id="ntReportsPeriod"><option value="week">1 week</option><option value="two">2 weeks</option><option value="month">Calendar month</option><option value="custom">Custom</option></select></label><label>From <input id="ntReportsFrom" type="date"></label><label>To <input id="ntReportsTo" type="date"></label><input id="ntReportsWeek" type="hidden"><button id="ntReportsNext" type="button" class="btn secondary small">Next ›</button><button id="ntReportsLoad" type="button" class="btn secondary small">Generate report</button><button id="ntReportsPrint" type="button" class="btn">Print / Save PDF</button></div>
+  <p id="ntReportsStatus" class="muted" role="status">Choose a report to load.</p><p id="ntReportsCount" class="muted"></p>
+  <div id="ntReportsPreview" class="nt-reports-preview"></div>
+  <div id="ntReportSearchPanel" hidden><div class="nt-report-controls"><label>From <input type="date" id="ntSearchFrom"></label><label>To <input type="date" id="ntSearchTo"></label><label>Record type <select id="ntSearchKind"><option value="">All records</option><option value="Hot Food">Hot Food</option><option value="Compliance">Compliance</option></select></label><label>Status <input id="ntSearchStatus" placeholder="Any status"></label><label>Staff <input id="ntSearchStaff" placeholder="Any staff"></label><label>Task / product / ID <input id="ntSearchText" placeholder="Search details"></label><button id="ntSearchGo" type="button" class="btn">Find records</button></div><div id="ntSearchResults" class="nt-search-results"></div></div>
+ </div>
+</section>
+
 <section id="hotfood" class="manager-section" hidden>
   <div class="page-heading hf-heading"><div><span class="eyebrow">Controlled compliance module</span><h2>Hot Food / Compliance</h2><p>Production, hot holding, sign-off and audit controls. The module is isolated from normal Daily Tasks and can be disabled safely.</p></div><span id="hfStateBadge" class="hf-state-badge disabled">DISABLED</span></div>
   <div id="hfDisabledNotice" class="hf-disabled-notice"><strong>Hot Food is currently disabled.</strong><span>Existing Fordham features continue normally. Configure products and the cooking plan here, then enable the module from Settings when ready.</span></div>
@@ -575,7 +593,7 @@
 </section>
 
 </main>
-<script type="module" src="js/manager.js?v=4.5.9"></script>
+<script type="module" src="js/manager.js?v=4.5.25"></script>
 <script>
 // Navigation-only shortcuts. Keep the existing manager controllers and save logic intact.
 document.querySelectorAll('[data-workspace]').forEach(button=>{

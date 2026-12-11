@@ -1,4 +1,4 @@
-const CACHE='fordham-general-v1-0-3-20261107';
+const CACHE='fordham-general-v1-0-4-food-safety-reports-candidate-20261211';
 const CACHE_PREFIX='fordham-general-';
 const ASSETS=[
   '/FordhamDailyTask/',
@@ -18,6 +18,7 @@ const ASSETS=[
   '/FordhamDailyTask/js/manager.js',
   '/FordhamDailyTask/js/weekly-workspace.js',
   '/FordhamDailyTask/js/reports.js',
+  '/FordhamDailyTask/js/food-safety-reports.js',
   '/FordhamDailyTask/js/hot-food-store.js',
   '/FordhamDailyTask/js/hot-food-manager.js',
   '/FordhamDailyTask/js/hot-food-engine.js',

@@ -33,3 +33,11 @@ Later Manager edits are never overwritten by this setup. Nothing is generated be
 - Cleaning: one weekly slot per person, next zone in their list each time, wrapping round. Seran: rotation Tuesday, Milk Shelf every Thursday 09:00.
 - Weekly Safety Check: Sunday 12:01, Alex. Temperature equipment can be added, renamed or removed in Manager → Compliance Checks.
 - Photo tasks show a "Send photo to WhatsApp group" reminder; the app does not upload photos.
+
+
+## Fordham V1.0.4 food-safety reporting candidate (not yet published)
+- Adds a separate manager-only Food Safety Reports tab with four printable reports and record search, based on the North Terrace reporting workflow but branded and backed by Fordham's own Firebase project.
+- Preserves the existing Fordham Operations Reports including its staff/task/slot views and CSV export.
+- Adds simple corrective action + management informed confirmation when a temperature recheck remains above its configured maximum; earlier dates and submissions are not rewritten.
+- Does NOT change the Fordham Rota repository, existing weekday staff assignment rules, Sunday setup, staff app, or Hot Food task generation.
+- Evaluate layout, Firestore rules, and report accuracy in a browser before moving this candidate to live main.

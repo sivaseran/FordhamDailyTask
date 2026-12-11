@@ -9,6 +9,7 @@ import {
 // Legacy destructive startup migrations are intentionally not run from Manager.
 import {ensureFinalV36Schedule} from './final-config.js';
 import {initReports} from './reports.js';
+import {initComplianceReports} from './food-safety-reports.js';
 import {initHotFoodManager} from './hot-food-manager.js';
 import {ensureHotFoodDay} from './hot-food-engine.js';
 import {initSpecialManager} from './special-manager.js';
@@ -1735,6 +1736,7 @@ async function checkSystemReady(){
 $('#logout').onclick=()=>{clearSession();location.replace('index.html');};
 
 initReports({root:document.querySelector('#reports'),userProvider:()=>user});
+initComplianceReports({root:document.querySelector('#foodSafetyReports')});
 await ensureSafeUpgrades();
 await initSpecialManager(user);
 const finalSetup=await ensureFinalV36Schedule();
