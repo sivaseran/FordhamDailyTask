@@ -13,8 +13,9 @@ const dispDate=v=>new Date(v+'T12:00:00Z').toLocaleDateString('en-GB',{day:'nume
 const actualStaff=r=>r?.completedByName||r?.performedByName||r?.createdByName||'—';
 const assigned=r=>r?.assignedName||r?.originalAssignedName||r?.assignedTo||'—';
 const legend='* Reference value, estimate or scheduled staff/time — not evidence that a measurement, check or disposal occurred. See the corresponding Exception Report.';
+const exceptionLegend='Exceptions are derived from saved records; scheduled or estimated values do not prove a check, measurement or disposal occurred.';
 function table(headers,body,empty='No records'){return `<div class="nt-paper-scroll"><table class="nt-paper-table"><thead><tr>${headers.map(x=>`<th>${s(x)}</th>`).join('')}</tr></thead><tbody>${body||`<tr><td colspan="${headers.length}">${s(empty)}</td></tr>`}</tbody></table></div>`}
-function paper(title,start,end,body){return `<article class="nt-report-paper"><header class="nt-paper-header"><strong>FORDHAM SERVICE STATION</strong><h2>${s(title)}</h2><div>${s(start)} to ${s(end)}</div><div class="nt-paper-legend">${legend}</div></header>${body}</article>`}
+function paper(title,start,end,body,isException=false){return `<article class="nt-report-paper"><header class="nt-paper-header"><strong>FORDHAM SERVICE STATION</strong><h2>${s(title)}</h2><div>${s(start)} to ${s(end)}</div><div class="nt-paper-legend">${isException?exceptionLegend:legend}</div></header>${body}</article>`}
 function issuesTable(rows){return table(['Date','Issue','Check / Product','Staff','Details'],distinctIssues(rows).sort((a,b)=>a.date.localeCompare(b.date)).map(r=>`<tr><td>${s(r.date)}</td><td>${s(r.type)}</td><td>${s(r.name)}</td><td>${s(r.staff)}</td><td>${s(r.detail)}</td></tr>`).join(''),'No exceptions found in the saved records')}
 const plusDays=(iso,n)=>datePlus(iso,n);
 const dateDays=(start,end)=>{const a=[];for(let day=start;day<=end&&a.length<100;day=plusDays(day,1))a.push(day);return a};
@@ -85,10 +86,19 @@ function hotReport(data,cfg,start,end){
   const noCook=data.tasks.filter(t=>t.date===date&&(t.hotFoodResult==='no_cooking'||t.noCookingRequired===true));
   const grouped=new Map();
   for(const batch of batches){const id=batch.sessionId||batch.timeOutOven||batch.id;if(!grouped.has(id))grouped.set(id,[]);grouped.get(id).push(batch)}
-  if(!batches.length&&!noCook.length){html.push(`<p class="nt-no-cook-day"><b>${s(dispDate(date))}</b> — No cooking record available.</p>`);issues.push({date,type:'No cooking record',name:'Hot Food',staff:'—',detail:'No cooking batch or no-cooking confirmation.'});continue}
+  if(!batches.length&&!noCook.length){
+   const weekend=[0,6].includes(new Date(date+'T12:00:00').getDay());
+   const initial=data.tasks.find(t=>t.date===date&&t.hotFoodType==='cooking_initial');
+   const notDueYet=date===today&&(initial?notDue(initial):londonNow().minutes<(clockMinutes(cfg.initialCookingTime||'06:00')??360));
+   const label=weekend?'Weekend manual-start day — no cooking recorded.':notDueYet?'Initial Cooking is not yet due.':'No cooking record available.';
+   html.push(`<p class="nt-no-cook-day"><b>${s(dispDate(date))}</b> — ${label}</p>`);
+   if(!weekend&&!notDueYet)issues.push({date,type:'No cooking record',name:'Hot Food',staff:'—',detail:'No cooking batch or no-cooking confirmation.'});
+   continue
+  }
   let number=0;
   for(const [session,products] of grouped){
    number++;const first=products[0],out=clockMinutes(first.timeOutOven);
+   const missingByHour=new Map();
    const body=products.map(batch=>{
     const productSessions=[...grouped.values()].filter(rows=>rows.some(b=>b.productId===batch.productId)).length;
     const matched=checks.filter(c=>c.hotFoodSessionId===session||(!c.hotFoodSessionId&&productSessions===1)).flatMap(c=>(c.readings||[]).filter(r=>r.productId===batch.productId).map(r=>({c,r}))).sort((a,b)=>String(a.c.actualReadingTime||'').localeCompare(String(b.c.actualReadingTime||'')));
@@ -97,7 +107,13 @@ function hotReport(data,cfg,start,end){
      const target=out===null?null:out+hour*60;
      const hit=target===null?null:matched.find(({c})=>{const time=clockMinutes(c.actualReadingTime);return !usedCheckIds.has(c.id)&&time!==null&&Math.abs(time-target)<=30});
      if(hit)usedCheckIds.add(hit.c.id);
-     if(!hit||!has(hit.r.temperatureC)){issues.push({date,type:'Holding reading not recorded',name:batch.productName||'',staff:batch.createdByName||'—',detail:`Session ${number}, hour ${hour}`});return star(holdLimit+'°C')}
+     if(!hit||!has(hit.r.temperatureC)){
+      const now=londonNow();
+      if(date===today&&target!==null&&target>now.minutes)return '·';
+      if(!missingByHour.has(hour))missingByHour.set(hour,new Set());
+      missingByHour.get(hour).add(batch.productName||'Product');
+      return star(holdLimit+'°C')
+     }
      const temp=Number(hit.r.temperatureC);if(temp<holdLimit)issues.push({date,type:'Low holding temperature',name:batch.productName||'',staff:hit.c.performedByName||'—',detail:`${temp}°C, hour ${hour}`});return s(temp)+'°C';
     });
     if(!has(batch.coreTempC))issues.push({date,type:'Core reading not recorded',name:batch.productName||'',staff:batch.createdByName||'—',detail:`Session ${number}`});
@@ -108,6 +124,10 @@ function hotReport(data,cfg,start,end){
     if(unconfirmed)issues.push({date,type:'Disposal unconfirmed',name:batch.productName||'',staff:batch.createdByName||'—',detail:`Session ${number}, balance ${estimated??'unknown'}`});
     return `<tr><td>${s(batch.productName||'Product')}</td><td>${s(batch.qtyCooked??'—')}</td><td>${s(batch.timeOutOven||'—')}</td><td>${has(batch.coreTempC)?s(batch.coreTempC)+'°C':star(coreLimit+'°C')}</td>${hours.map(x=>'<td>'+x+'</td>').join('')}<td>${unconfirmed?star(has(waste)?waste:'—'):s(waste??'—')}</td><td>${s(batch.createdByName||'—')}</td></tr>`;
    }).join('');
+   for(const [hour,names] of missingByHour){
+     issues.push({date,type:'Holding readings not recorded',name:`Session ${number} · H${hour}`,staff:first.createdByName||'—',
+       detail:`${names.size} product(s): ${[...names].join(', ')}`});
+   }
    html.push(`<section class="nt-hot-session"><h3>${s(dispDate(date))} — Session ${number} (${s(first.timeOutOven||'—')})</h3>${table(['Product','Qty','Out oven','Core','H1','H2','H3','H4','Waste','Recorded by'],body)}</section>`);
   }
   if(noCook.length){if(batches.length)issues.push({date,type:'Cooking and no-cooking records coexist',name:'Initial cooking',staff:noCook.map(actualStaff).join(', '),detail:'Check whether no-cooking applies to a separate scheduled session.'});html.push(`<p class="nt-no-cook-day"><b>${s(dispDate(date))}</b> — No-cooking response recorded${batches.length?' (separate task; see exceptions)':''}: ${s(noCook.map(t=>t.noCookingReason||'reason not recorded').join('; '))} · ${s(noCook.map(actualStaff).join(', '))}</p>`)}
@@ -149,7 +169,7 @@ const first=mondayOf(todayISO());$('#ntReportsWeek').value=first;$('#ntReportsFr
   comp:[weekly?'Weekly Compliance Record':'Compliance Record',last.c.html],
   hotExceptions:[weekly?'Hot Food Weekly Exception Report':'Hot Food Exception Report',issuesTable(last.h.issues)],
   compExceptions:[weekly?'Compliance Weekly Exception Report':'Compliance Exception Report',issuesTable(last.c.issues)]
- }[tab];if(!spec)return;$('#ntReportsPreview').innerHTML=paper(spec[0],last.start,last.end,spec[1]);$('#ntReportsCount').textContent=`${last.data.batches.length} cooking records · ${last.records.length} compliance records · ${last.h.issues.length+last.c.issues.length} exceptions`}
+ }[tab];if(!spec)return;$('#ntReportsPreview').innerHTML=paper(spec[0],last.start,last.end,spec[1],tab==='hotExceptions'||tab==='compExceptions');$('#ntReportsCount').textContent=`${last.data.batches.length} cooking records · ${last.records.length} compliance records · ${last.h.issues.length+last.c.issues.length} exceptions`}
 async function load(){
   const {start,end}=dates();if(!start||!end||start>end){showToast('Select a valid report period.','warning');return}
   if(dateDays(start,end).length>93){showToast('Choose up to 93 days per report.','warning');return}

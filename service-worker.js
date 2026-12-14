@@ -1,4 +1,4 @@
-const CACHE='fordham-general-v1-0-4-food-safety-reports-candidate-20261211';
+const CACHE='fordham-general-v1-0-4-food-safety-reports-20261214';
 const CACHE_PREFIX='fordham-general-';
 const ASSETS=[
   '/FordhamDailyTask/',
