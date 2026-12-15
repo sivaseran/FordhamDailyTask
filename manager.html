@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <!-- Fordham Daily Task V4.0 --><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0F1B2D">
-<title>Fordham - Manager</title><link rel="manifest" href="/FordhamDailyTask/manifest.json"><link rel="apple-touch-icon" href="/FordhamDailyTask/icons/general-192.png"><link rel="stylesheet" href="css/style.css?v=1.0.4"></head>
+<title>Fordham - Manager</title><link rel="manifest" href="/FordhamDailyTask/manifest.json"><link rel="apple-touch-icon" href="/FordhamDailyTask/icons/general-192.png"><link rel="stylesheet" href="css/style.css?v=1.0.5"></head>
 <body class="nt-theme nt-manager-desktop">
 <header class="topbar">
   <div class="brand"><div class="brand-mark">FD</div><div class="brand-text"><div class="brand-kicker">Fordham</div><h1>Operations</h1><p>Manager Control</p></div></div>
@@ -60,6 +60,7 @@
         <button id="ntBulkToggle" class="btn small">▢ Bulk Edit</button>
       </div>
     </div>
+    <div class="nt-week-find"><label for="ntWeekFilter">Find task</label><input id="ntWeekFilter" type="search" placeholder="Search task name or category…" autocomplete="off"><span class="muted">Click a cell to stage an individual edit. Bulk Edit stages identical changes to selected cells.</span></div>
     <div class="nt-matrix-wrap"><table class="nt-week-table"><thead id="ntWeekHead"></thead><tbody id="ntWeekRows"></tbody></table></div>
     <section id="ntBulkControl" class="nt-bulk-control" hidden>
       <header><h3>Bulk Edit · <span id="ntBulkCount">0 selected</span></h3><p>Select task/weekday cells above; review before saving together.</p></header>
@@ -72,6 +73,11 @@
         <button id="ntBulkReview" class="btn">Review Selected Changes</button>
       </div>
       <div id="ntBulkReviewPanel" class="nt-bulk-review" hidden></div>
+    </section>
+    <section id="ntPendingPanel" class="nt-pending-panel" aria-label="Unsaved weekly schedule changes">
+      <div class="nt-pending-head"><div><h3>Pending Changes <span id="ntPendingCount">(0)</span></h3><p class="muted">Changes are not sent to Firebase until you review and confirm Save All. Your selected week and search stay in place.</p></div><div class="nt-pending-buttons"><button id="ntPendingDiscard" type="button" class="btn secondary small" disabled>Discard All</button><button id="ntPendingReview" type="button" class="btn small" disabled>Review &amp; Save All</button></div></div>
+      <div id="ntPendingList" class="nt-pending-list"><p class="muted">No pending edits.</p></div>
+      <div id="ntPendingReviewBox" hidden></div>
     </section>
   </div>
 
@@ -593,7 +599,7 @@
 </section>
 
 </main>
-<script type="module" src="js/manager.js?v=1.0.4"></script>
+<script type="module" src="js/manager.js?v=1.0.5"></script>
 <script>
 // Navigation-only shortcuts. Keep the existing manager controllers and save logic intact.
 document.querySelectorAll('[data-workspace]').forEach(button=>{

@@ -1,4 +1,4 @@
-import {db,collection,doc,getDoc,getDocs,setDoc,updateDoc,query,where,serverTimestamp,runTransaction} from './firebase.js';
+import {db,collection,doc,getDoc,getDocFromServer,getDocs,setDoc,updateDoc,query,where,serverTimestamp,runTransaction} from './firebase.js';
 import {getUsers,getStaffAvailability,getShiftCoverRules,slotForClock,todayISO,addDaysISO,GO_LIVE_DATE} from './store.js';
 
 const CLEANING_DOC='cleaningRotation';
@@ -27,6 +27,7 @@ export const DEFAULT_COMPLIANCE={version:1,enabled:true,tempPoints:[
 
 async function config(name,defaults){const r=doc(db,'system',name),s=await getDoc(r);if(s.exists())return s.data();await setDoc(r,{...defaults,createdAt:serverTimestamp(),updatedAt:serverTimestamp()});return defaults;}
 export const getCleaningConfig=()=>config(CLEANING_DOC,DEFAULT_CLEANING);
+export async function verifyCleaningConfigOnServer(){const snapshot=await getDocFromServer(doc(db,'system',CLEANING_DOC));if(!snapshot.exists())throw Error('Cleaning settings not found on server.');return snapshot.data();}
 export async function getComplianceConfig(){const saved=await config(COMPLIANCE_DOC,DEFAULT_COMPLIANCE);const old='Read and confirm the current SFBB closing checks before closing the site.';if(Array.isArray(saved.sfbbClosing)&&saved.sfbbClosing.length===1&&saved.sfbbClosing[0]===old)return {...saved,sfbbClosing:[...DEFAULT_COMPLIANCE.sfbbClosing]};return saved;}
 export async function saveCleaningConfig(items,actor){await setDoc(doc(db,'system',CLEANING_DOC),{version:1,effectiveFrom:CLEANING_EFFECTIVE,items,updatedAt:serverTimestamp(),updatedByName:actor?.name||''},{merge:true});}
 export async function saveComplianceConfig(data,actor){
@@ -87,13 +88,29 @@ export const COMPLIANCE_STANDARD=[
  {key:'sfbb_close',type:'sfbb_close',name:'SFBB Closing Check',effort:5},
  {key:'weekly',type:'weekly',name:'Weekly Safety Check',effort:15}
 ];
+async function reconcilePendingCompliance(date,key,expected){
+  if(date<todayISO()||!expected.assignedTo)return false;
+  const ref=doc(db,'dailyTasks',`comp_${date}_${key}`);
+  return runTransaction(db,async tx=>{
+    const snap=await tx.get(ref);if(!snap.exists())return false;
+    const current=snap.data();
+    if(current.specialType!=='compliance'||current.complianceRuleId!==key||current.status!=='pending'||current.dayOnlyOverride||(current.originalAssignedTo&&current.assignedTo!==current.originalAssignedTo)||current.shiftCoverRuleId||current.shiftCoverScope||current.assignmentLocked)return false;
+    if(current.assignedTo===expected.assignedTo&&current.sourceTime===expected.sourceTime)return false;
+    tx.update(ref,{assignedTo:expected.assignedTo,assignedName:expected.assignedName,
+      originalAssignedTo:expected.assignedTo,originalAssignedName:expected.assignedName,
+      sourceTime:expected.sourceTime,slotId:expected.slotId,
+      assignmentSource:expected.assignmentSource,updatedAt:serverTimestamp()});
+    return true;
+  });
+}
+
 export async function ensureComplianceTasks(date){
   const cfg=await getComplianceConfig();if(cfg.enabled===false)return;
   const day=dayName(date),workers=await dayWorkers(date),starts=[...workers].sort((a,b)=>a.start.localeCompare(b.start));
   const opening=starts[0],closing=[...workers].sort((a,b)=>b.end.localeCompare(a.end))[0];
-  const firstByStaff=[];for(const row of starts)if(!firstByStaff.some(x=>x.u.id===row.u.id))firstByStaff.push(row);
-  let second=firstByStaff[1]||firstByStaff[0];
-  if(day==='Sun'){const x=starts.find(r=>r.u.id===cfg.sundayDailyStaffId);if(x)second=x;}
+  const morning=starts.filter(r=>Number(r.start.slice(0,2))<12);
+  const firstByStaff=[];for(const row of morning)if(!firstByStaff.some(x=>x.u.id===row.u.id))firstByStaff.push(row);
+  const second=firstByStaff[1]||firstByStaff[0];
   const users=await getUsers(),names=new Map(users.map(x=>[x.id,x.name||x.id]));
   const settings=[
     ['temp_am',opening,opening?.start||'06:00'],
@@ -114,8 +131,14 @@ export async function ensureComplianceTasks(date){
     const rule=COMPLIANCE_STANDARD.find(r=>r.key===key),owner=await stableComplianceOwner(key,day,worker,computedTime);
     const candidate=cfg.scheduleOverrides?.[key]?.[day]||{};
     const override=String(candidate.effectiveFrom||'0000-01-01')<=date?candidate:{};
-    const assignedTo=override.staffId??owner.id,time=override.time||owner.time,person=names.get(assignedTo)||owner.name;
-    await upsertTask(`comp_${date}_${key}`,{date,specialType:'compliance',complianceType:rule.type,complianceRuleId:key,reportCategory:rule.type==='temperature'?'Temperature Log':rule.type==='daily'?'Daily Safety':rule.type==='weekly'?'Weekly Safety':'SFBB',taskName:cfg.taskNames?.[key]||rule.name,slotId:override.slotId||slotForClock(time,date),sourceTime:time,effortMinutes:Number(override.effortMinutes??cfg.effortMinutes?.[key]??rule.effort),originalAssignedTo:assignedTo,originalAssignedName:person,assignedTo,assignedName:person,photoRequired:false,temperatureRequired:false,recurring:true,checkpoint:'',checklistSnapshot:rule.type==='daily'?[...(cfg.dailyItems||[])]:rule.type==='weekly'?[...(cfg.weeklyItems||[])]:rule.type==='sfbb_open'?[...(cfg.sfbbOpening||[])]:rule.type==='sfbb_close'?[...(cfg.sfbbClosing||[])]:[]});
+    // Rota-driven Compliance checks use the currently available staff and shift times.
+    // The fixed weekly check retains its configured weekday owner.
+    const rotaCandidate=key!=='weekly'&&worker?.u?.id?worker.u.id:null;
+    const autoStaffId=rotaCandidate||((key==='daily')?'':owner.id);
+    const assignedTo=override.staffId??autoStaffId,time=override.time||(key!=='weekly'&&worker?.u?.id?computedTime:owner.time),person=names.get(assignedTo)||worker?.u?.name||owner.name;
+    const assignmentSource=override.staffId?'compliance_override':rotaCandidate?'morning_rota':'legacy';
+    if(key!=='weekly')await reconcilePendingCompliance(date,key,{assignedTo,assignedName:person,sourceTime:time,slotId:override.slotId||slotForClock(time,date),assignmentSource});
+    await upsertTask(`comp_${date}_${key}`,{date,specialType:'compliance',complianceType:rule.type,complianceRuleId:key,reportCategory:rule.type==='temperature'?'Temperature Log':rule.type==='daily'?'Daily Safety':rule.type==='weekly'?'Weekly Safety':'SFBB',taskName:cfg.taskNames?.[key]||rule.name,slotId:override.slotId||slotForClock(time,date),sourceTime:time,effortMinutes:Number(override.effortMinutes??cfg.effortMinutes?.[key]??rule.effort),originalAssignedTo:assignedTo,originalAssignedName:person,assignedTo,assignedName:person,assignmentSource,photoRequired:false,temperatureRequired:false,recurring:true,checkpoint:'',checklistSnapshot:rule.type==='daily'?[...(cfg.dailyItems||[])]:rule.type==='weekly'?[...(cfg.weeklyItems||[])]:rule.type==='sfbb_open'?[...(cfg.sfbbOpening||[])]:rule.type==='sfbb_close'?[...(cfg.sfbbClosing||[])]:[]});
   }
   for(const t of cfg.customTasks||[]){
     if(t.active===false||!(t.days||[]).includes(day)||date<(t.effectiveFrom||'0000-01-01'))continue;
@@ -157,6 +180,44 @@ export async function ensureSpecialTasksForDate(date){
 }
 
 export async function saveComplianceResult(task,user,result){await setDoc(doc(db,'complianceRecords',task.id),{date:task.date,taskId:task.id,type:task.complianceType,taskName:task.taskName,assignedTo:task.assignedTo,assignedName:task.assignedName,completedByUserId:user.id,completedByName:user.name||'',result,completedAt:serverTimestamp(),updatedAt:serverTimestamp()},{merge:true});}
+export async function syncPendingComplianceWithAvailability(week){
+  const cfg=await getComplianceConfig();
+  if(cfg.enabled===false)return {changed:0,skipped:0};
+  const [staff,rows]=await Promise.all([
+    getUsers(),getDocs(query(collection(db,'dailyTasks'),where('date','>=',todayISO()),where('date','<=',addDaysISO(todayISO(),90))))
+  ]);
+  const names=new Map(staff.map(x=>[x.id,x.name||x.id]));
+  let changed=0,skipped=0;
+  for(const snap of rows.docs){
+    const t=snap.data(),key=t.complianceRuleId;
+    if(t.specialType!=='compliance'||!['temp_am','temp_pm','daily','sfbb_open','sfbb_close'].includes(key))continue;
+    if(t.status!=='pending'||t.dayOnlyOverride||t.shiftCoverRuleId||t.shiftCoverScope||t.assignmentLocked||
+       (t.originalAssignedTo&&t.assignedTo!==t.originalAssignedTo)){skipped++;continue}
+    const day=dayName(t.date),weekday=DAY[day],workers=[];
+    for(const person of staff.filter(p=>p.active!==false&&(p.role==='staff'||p.role==='assignee')))
+      for(const shift of parseShifts(week?.[person.id]?.[weekday]||''))workers.push({u:person,...shift});
+    workers.sort((a,b)=>a.start.localeCompare(b.start));
+    const unique=[];for(const row of workers)if(!unique.some(v=>v.u.id===row.u.id))unique.push(row);
+    const first=workers[0],last=[...workers].sort((a,b)=>b.end.localeCompare(a.end))[0];
+    const morning=unique.filter(r=>Number(r.start.slice(0,2))<12);
+    const chosen=key==='daily'?(morning[1]||morning[0]):['temp_pm','sfbb_close'].includes(key)?last:first;
+    const candidate=cfg.scheduleOverrides?.[key]?.[day]||{};
+    const override=String(candidate.effectiveFrom||'0000-01-01')<=t.date?candidate:{};
+    const staffId=override.staffId??chosen?.u.id;
+    if(!staffId){skipped++;continue}
+    const computed=chosen?(key==='temp_pm'?minusMinutes(chosen.end,30):key==='sfbb_close'?minusMinutes(chosen.end,20):chosen.start):null;
+    const time=override.time||(chosen?computed:t.sourceTime)||t.sourceTime||'08:00';
+    const person=names.get(staffId)||'Unassigned';
+    const changedRow=await reconcilePendingCompliance(t.date,key,{
+      assignedTo:staffId,assignedName:person,sourceTime:time,
+      slotId:override.slotId||slotForClock(time,t.date),
+      assignmentSource:override.staffId?'compliance_override':'morning_rota'
+    });
+    if(changedRow)changed++;
+  }
+  return {changed,skipped};
+}
+
 export async function getComplianceRecords(from,to){const s=await getDocs(collection(db,'complianceRecords'));return s.docs.map(d=>({id:d.id,...d.data()})).filter(x=>x.date>=from&&x.date<=to).sort((a,b)=>String(a.date).localeCompare(String(b.date)));}
 export async function getAuditEvents(){const s=await getDocs(collection(db,'auditEvents'));return s.docs.map(d=>({id:d.id,...d.data()}));}
 export {audit};

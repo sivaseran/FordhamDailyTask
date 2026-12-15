@@ -11,9 +11,9 @@ import {ensureFinalV36Schedule} from './final-config.js';
 import {initReports} from './reports.js';
 import {initComplianceReports} from './food-safety-reports.js';
 import {initHotFoodManager} from './hot-food-manager.js';
-import {ensureHotFoodDay} from './hot-food-engine.js';
+import {ensureHotFoodDay,syncPendingInitialCookingWithAvailability} from './hot-food-engine.js';
 import {initSpecialManager} from './special-manager.js';
-import {ensureSpecialTasksForDate,ensureSafeUpgrades} from './special-tasks.js';
+import {ensureSpecialTasksForDate,ensureSafeUpgrades,syncPendingComplianceWithAvailability} from './special-tasks.js';
 import {reportCategoryForTask} from './task-category.js';
 import {getHotFoodConfig} from './hot-food-store.js';
 import {initUnifiedScheduleWorkspace} from './weekly-workspace.js';
@@ -875,7 +875,20 @@ $('#saveAvailability').onclick=async()=>{
   try{
     await saveStaffAvailability(next,user);
     staffAvailability=next;
-    setInlineMessage($('#availabilityResult'),'✓ Staff availability saved. Staff Assignment will now use these hours.','success');
+    // Reconcile only eligible future pending tasks. Completed, cancelled, day-only
+    // and shift-cover assignments are protected by each module's guard.
+    const syncs=await Promise.allSettled([
+      syncPendingComplianceWithAvailability(next),
+      syncPendingInitialCookingWithAvailability(next)
+    ]);
+    const complianceUpdated=syncs[0].status==='fulfilled'?syncs[0].value.changed:0;
+    const cookingUpdated=syncs[1].status==='fulfilled'?syncs[1].value.changed:0;
+    const syncFailed=syncs.some(x=>x.status==='rejected');
+    if(syncFailed)console.error('Saved availability, but some pending assignments could not be refreshed',syncs);
+    setInlineMessage($('#availabilityResult'),
+      '✓ Staff availability saved. Updated '+complianceUpdated+' pending Compliance and '+cookingUpdated+
+      ' Initial Cooking assignment(s).'+(syncFailed?' Some pending updates failed: retry saving availability.':''),
+      syncFailed?'warning':'success');
     showToast('Staff availability saved.','success');
     if(!$('#bulk').hidden) await loadBulkSetup();
   }catch(error){

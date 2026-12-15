@@ -1,4 +1,4 @@
-# Fordham Daily Task — V1.0.3
+# Fordham Daily Task — V1.0.5
 
 Live operations and daily-task app for Fordham Service Station. Go-live: 7 November 2026.
 
@@ -9,7 +9,7 @@ Live operations and daily-task app for Fordham Service Station. Go-live: 7 Novem
 | General View (shared tablet) | https://sivaseran.github.io/FordhamDailyTask/ | Fordham General View (FD General) |
 | Staff Tasks (staff phones) | https://sivaseran.github.io/FordhamDailyTask/staff-app/ | Fordham Staff Tasks (FD Staff) |
 
-Manager login is on the General View login page (PIN 1510). Staff log in with their 4-digit PIN.
+Manager login is available through the General View login page. Staff authenticate using their individual PINs. Do not store PIN values in repository documentation.
 
 ## Backend
 
@@ -19,9 +19,9 @@ Security rules are in `firestore.rules`: paste them into Firebase console → Fi
 ## First run
 
 The first login on the empty database creates, once:
-- Staff and PINs: Alex 1111, Regi 2222, Jude 3333, Seran 4444, Kumar 5555, Rishi 6666, Sundhar 7777; Manager 1510
+- Staff identities and individual PINs are initialised from the existing secure provisioning process; do not publish credentials in source documentation.
 - Weekly shift pattern (Manager → Staff Availability)
-- Hot food switched on: initial cooking 06:00 — Alex Mon/Tue/Thu/Fri, Regi Wed; weekends manual start
+- Hot Food initial cooking prompt defaults to 06:00 and automatically assigns the first morning starter from Staff Availability; weekends remain manual-start days.
 - 29 weekly tasks, cleaning rotation, compliance checks (Manager → Schedule Editor / Cleaning Rotation / Compliance Checks)
 
 Later Manager edits are never overwritten by this setup. Nothing is generated before 7 November 2026.
@@ -43,3 +43,11 @@ Later Manager edits are never overwritten by this setup. Nothing is generated be
 - Pre-release source/syntax and simulated report-data checks completed. Live authenticated browser/Firestore/PDF validation remains necessary after deployment.
 - Hot Food exception entries are grouped per session/hour with product details; checks not yet due do not generate missing-reading exceptions. Weekend manual-start days without cooking are not automatically missing-cooking incidents.
 - Existing Firestore rules contain unauthenticated database access; the original rules are unchanged and need a separate authenticated-access migration.
+
+
+## Fordham V1.0.5 — Weekly Editor, Cleaning, Assignment Reliability
+- Stage multiple Weekly Editor changes, review manager Date Only exceptions, then save in a transaction. Includes staged changes list, discard, search, and exception review; historical/completed tasks protected.
+- Cleaning Rotation now refreshes the active staff list, warns of unsaved edits, verifies saved settings from the Firestore server and reconciles unfinished future cleaning tasks. Existing Fordham cleaning rules and efforts are preserved.
+- Daily Safety uses the second distinct morning starter (first if only one). Initial Cooking uses the first morning starter, retaining its configured prompt time. Future eligible pending tasks can be reconciled after saving Staff Availability, preserving manager overrides, shifts covered and completed/cancelled history.
+- Fordham go-live date, Fordham's disabled Sunday evening rotation, existing Operations Reports, Food Safety Reports and Fordham Rota are unchanged.
+- Repository Firestore rules remain unchanged. Authentication/security migration requires a separate rollout to avoid breaking existing PIN-based clients.

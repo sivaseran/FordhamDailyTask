@@ -1111,3 +1111,217 @@ export async function saveBulkRecurringEdits({changes,effectiveFrom,replaceExcep
     tx.set(audit,{type:'bulk_recurring_edit',effectiveFrom,reviewEnd,selected:values,replaceExceptions,actorId:actor?.id||'',at:serverTimestamp()});
   });return {changed:values.length};
 }
+
+
+// V1.0.5 — North Terrace compatible transactional schedule review and save; Fordham go-live defaults unchanged.
+export async function saveMixedScheduleEdits(entries,actor,{replaceExceptions=false,exceptionDecisions={},exceptionSnapshots={}}={}){
+  if(!Array.isArray(entries)||!entries.length||entries.length>80)throw new Error('Choose 1–80 changes for one save.');
+  const scopes=new Set(['future','once','skip','lifecycle','rename']);
+  for(const e of entries){
+    if(!scopes.has(e.scope)||!e.templateTaskId)throw new Error('Unsupported schedule change.');
+    if(['future','once','skip'].includes(e.scope)&&!WEEK_DAYS.includes(e.day))throw new Error('Choose a valid weekday.');
+    if(e.scope==='future'&&(!/^\d{4}-\d{2}-\d{2}$/.test(e.effectiveFrom)||e.effectiveFrom<todayISO()))throw new Error('Recurring changes must start today or later.');
+    if(e.scope==='rename'&&(!/^\d{4}-\d{2}-\d{2}$/.test(e.effectiveFrom)||e.effectiveFrom<todayISO()||!String(e.newName||'').trim()))throw new Error('Enter the new global task name and a future effective date.');
+    if(['once','skip'].includes(e.scope)){assertDateOnlyAllowed(e.date);if(dayKey(e.date)!==e.day)throw new Error('Date and weekday mismatch.');}
+    if(e.scope==='lifecycle'&&(!['pause','resume','end','restart'].includes(e.type)||!/^\d{4}-\d{2}-\d{2}$/.test(e.date)||e.date<todayISO()||e.type==='pause'&&(!e.until||e.until<e.date)))throw new Error('Invalid lifecycle action or date.');
+    if(e.scope==='future'||e.scope==='once'){
+      const c=e.changes||{};
+      if(!Object.keys(c).length)throw new Error('One change has no fields.');
+      if(Object.hasOwn(c,'sourceTime')&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(c.sourceTime))throw new Error('Invalid scheduled time.');
+      if(Object.hasOwn(c,'effortMinutes')&&c.effortMinutes!==null&&(!Number.isInteger(c.effortMinutes)||c.effortMinutes<=0))throw new Error('Effort must be a positive whole number.');
+      if(Object.hasOwn(c,'taskName')&&!String(c.taskName).trim())throw new Error('A task name cannot be blank.');
+    }
+  }
+  const ids=[...new Set(entries.map(e=>e.templateTaskId))];
+  const byDay=entries.filter(e=>e.scope==='future').map(e=>({...e,target:addDaysISO(e.effectiveFrom,(WEEK_DAYS.indexOf(e.day)-WEEK_DAYS.indexOf(dayKey(e.effectiveFrom))+7)%7)}));
+  const renames=entries.filter(e=>e.scope==='rename');
+  const life=entries.filter(e=>e.scope==='lifecycle');
+  const queryIds=[...new Set([...byDay.map(e=>e.templateTaskId),...renames.map(e=>e.templateTaskId),...life.map(e=>e.templateTaskId)])];
+  const candidates=queryIds.length?await getRecurringCandidateDocs(queryIds.map(templateTaskId=>({templateTaskId}))):[];
+  const dates=[...new Set(entries.filter(e=>['once','skip'].includes(e.scope)).map(e=>e.date))];
+  if(dates.length)await Promise.all(dates.map(ensureTasksForDate));
+  const dated=await Promise.all(dates.map(date=>getTasksForDate(date,{ensure:false})));
+  const byDate=new Map(dates.map((date,i)=>[date,dated[i]]));
+  const targetDocs=new Map();
+  for(const e of entries.filter(e=>['once','skip'].includes(e.scope))){
+    const match=byDate.get(e.date)?.find(t=>t.templateTaskId===e.templateTaskId&&t.status!=='cancelled');
+    if(!match)throw new Error(`No editable occurrence for ${e.date}. Review the task first. Nothing was saved.`);
+    targetDocs.set(`${e.templateTaskId}|${e.date}`,match.id);
+  }
+  const dateRefs=[...new Set(targetDocs.values())].map(id=>doc(db,'dailyTasks',id));
+  const templateRefs=ids.map(id=>doc(db,'weeklyTemplates',id));
+  const lifecycleRefs=[...new Set(life.map(e=>e.templateTaskId))].map(id=>doc(db,'taskScheduleLifecycles',id));
+  const candidateRefs=candidates.filter(s=>{
+    const row=s.data();
+    if(!row?.date||row.date<todayISO()||['completed'].includes(row.status))return false;
+    return byDay.some(e=>e.templateTaskId===row.templateTaskId&&dayKey(row.date)===e.day&&row.date>=e.target&&row.date<=recurringReviewEndISO(e.target))||
+      renames.some(e=>e.templateTaskId===row.templateTaskId&&row.date>=e.effectiveFrom&&row.date<=recurringReviewEndISO(e.effectiveFrom))||
+      life.some(e=>e.templateTaskId===row.templateTaskId&&row.date>=e.date&&row.date<=recurringReviewEndISO(e.date));
+  }).map(s=>s.ref);
+  const allRefs=[...new Map([...templateRefs,...lifecycleRefs,...dateRefs,...candidateRefs].map(ref=>[ref.path,ref])).values()];
+  if(allRefs.length>320)throw new Error('Too many existing future records for one safe transaction. Select fewer edits. Nothing was saved.');
+  const names=new Map((await getUsers()).map(u=>[u.id,u.name||'Unassigned']));
+  const auditId=`schedule_queue_${Date.now()}_${Math.random().toString(36).slice(2,9)}`;
+  await runTransaction(db,async tx=>{
+    const snaps=await Promise.all(allRefs.map(ref=>tx.get(ref)));
+    const snapByPath=new Map(allRefs.map((ref,i)=>[ref.path,snaps[i]]));
+    for(const ref of templateRefs)if(!snapByPath.get(ref.path)?.exists())throw new Error('A task was deleted or changed. Nothing saved.');
+    for(const ref of dateRefs){
+      const snap=snapByPath.get(ref.path);
+      if(!snap?.exists()||['completed','cancelled'].includes(snap.data().status))throw new Error('A selected date has already been completed or cancelled. Nothing saved.');
+    }
+    const templateUpdates=new Map();
+    for(const id of ids){
+      const ref=doc(db,'weeklyTemplates',id),snap=snapByPath.get(ref.path);
+      const task={id,...snap.data()},schedule=structuredClone(task.schedule||{});
+      // Older templates sometimes rely on the template-level name rather
+      // than keeping a name in each version. Pin the old name into historical
+      // versions before globally renaming the template title.
+      if(renames.some(e=>e.templateTaskId===id)){
+        for(const day of WEEK_DAYS){
+          if(schedule[day]?.versions?.length){
+            schedule[day].versions=schedule[day].versions.map(v=>({...v,taskName:v.taskName||task.taskName}));
+          }
+        }
+      }
+      const timeline=[...byDay.filter(e=>e.templateTaskId===id).map(e=>({...e,kind:'weekday',sortDate:e.target})),...renames.filter(e=>e.templateTaskId===id).map(e=>({...e,kind:'global',sortDate:e.effectiveFrom}))]
+        .sort((a,b)=>a.sortDate.localeCompare(b.sortDate)||(a.kind==='global'?-1:1));
+      let title=task.taskName;
+      for(const e of timeline){
+        const days=e.kind==='global'?WEEK_DAYS.filter(d=>normaliseVersions(schedule[d]).length):[e.day];
+        if(e.kind==='global')title=String(e.newName).trim();
+        for(const day of days){
+          const start=e.sortDate,live={...task,schedule};
+          // Global changes span all weekdays. Resolve the effective rule for
+          // *this* weekday, not the weekday of the global effective date.
+          const firstOccurrence=addDaysISO(start,(WEEK_DAYS.indexOf(day)-WEEK_DAYS.indexOf(dayKey(start))+7)%7);
+          const current=ruleForDate(live,firstOccurrence)||{};
+          const old=normaliseVersions(schedule[day]);
+          const kept=old.filter(v=>String(v.effectiveFrom||'')!==start).map(v=>({...v}));
+          const before=kept.map((v,i)=>({v,i})).filter(x=>String(x.v.effectiveFrom||'')<start).sort((a,b)=>String(b.v.effectiveFrom).localeCompare(String(a.v.effectiveFrom)))[0];
+          if(before)kept[before.i].effectiveTo=addDaysISO(start,-1);
+          const later=kept.filter(v=>String(v.effectiveFrom)>start).sort((a,b)=>a.effectiveFrom.localeCompare(b.effectiveFrom))[0];
+          const ch=e.kind==='global'?{taskName:title}:e.changes;
+          const next={effectiveFrom:start,active:ch.active??(current.active!==false&&old.length>0),
+            slotId:ch.slotId??current.slotId??'',assigneeId:ch.assignedTo??current.assigneeId??'',
+            assigneeKey:ch.assignedTo!==undefined?'':(current.assigneeKey||''),legacyAssignee:ch.assignedTo!==undefined?'':(current.legacyAssignee||''),
+            effortMinutes:ch.effortMinutes!==undefined?ch.effortMinutes:current.effortMinutes??null,
+            sourceTime:ch.sourceTime??current.sourceTime??'',taskName:ch.taskName??current.taskName??task.taskName,
+            photoRequired:ch.photoRequired??current.photoRequired??task.photoRequired??false,
+            reportCategory:ch.reportCategory??current.reportCategory??task.reportCategory??'',
+            rotationAssignmentOverride:ch.rotationAssignmentOverride??(Object.hasOwn(ch,'assignedTo')?true:current.rotationAssignmentOverride??false)};
+          if(later)next.effectiveTo=addDaysISO(later.effectiveFrom,-1);
+          schedule[day]={versions:[...kept,next].map(v=>
+            e.kind==='global'&&v.effectiveFrom>=start?{...v,taskName:title}:v
+          )};
+        }
+      }
+      if(timeline.length)templateUpdates.set(ref.path,{schedule,taskName:title,updatedAt:serverTimestamp(),updatedByUserId:actor?.id||''});
+    }
+    for(const ref of templateRefs){if(templateUpdates.has(ref.path))tx.update(ref,templateUpdates.get(ref.path));}
+    const lifecycleById=new Map();
+    for(const e of life){
+      const key=e.templateTaskId,current=lifecycleById.get(key)||[...(snapByPath.get(doc(db,'taskScheduleLifecycles',key).path)?.data()?.events||[])];
+      current.push({key:auditId+'_'+current.length,type:e.type,date:e.date,until:e.type==='pause'?e.until||'':'',reason:e.reason||'',by:actor?.id||'',at:Date.now()});
+      lifecycleById.set(key,current);
+    }
+    for(const [id,events] of lifecycleById){tx.set(doc(db,'taskScheduleLifecycles',id),{templateTaskId:id,events,updatedAt:serverTimestamp()});}
+    const patches=new Map();
+    for(const ref of candidateRefs){
+      const snap=snapByPath.get(ref.path);if(!snap?.exists())continue;
+      const x=snap.data();if(['completed'].includes(x.status))continue;
+      const changes=byDay.filter(e=>e.templateTaskId===x.templateTaskId&&dayKey(x.date)===e.day&&x.date>=e.target&&x.date<=recurringReviewEndISO(e.target))
+        .sort((a,b)=>a.target.localeCompare(b.target));
+      const renamed=renames.filter(e=>e.templateTaskId===x.templateTaskId&&x.date>=e.effectiveFrom&&x.date<=recurringReviewEndISO(e.effectiveFrom))
+        .sort((a,b)=>a.effectiveFrom.localeCompare(b.effectiveFrom));
+      const patch={};
+      const exceptionKey=`${x.templateTaskId}|${x.date}`;
+      const wantsReplace=exceptionDecisions[exceptionKey]==='replace'||
+        (replaceExceptions&&exceptionDecisions[exceptionKey]!=='keep');
+      const expected=exceptionSnapshots[exceptionKey];
+      if(x.dayOnlyOverride&&wantsReplace&&expected&&
+        (x.assignedTo!==expected.assignedTo||x.sourceTime!==expected.sourceTime||
+         JSON.stringify(x.dayOnlyFields||[])!==JSON.stringify(expected.dayOnlyFields||[])))
+        throw new Error(`The Date Only exception on ${x.date} was changed by another manager. Review again before replacing it. Nothing was saved.`);
+      // A date-only override protects only its explicitly overridden fields.
+      // If the legacy record does not identify fields, conservatively protect
+      // all proposed changes until the manager explicitly chooses Replace.
+      const overrideKnown=Array.isArray(x.dayOnlyFields)&&x.dayOnlyFields.length>0;
+      const protectedFields=new Set(overrideKnown?x.dayOnlyFields:['assignedTo','assignedName','sourceTime','slotId','effortMinutes','taskName','reportCategory','photoRequired','active','status']);
+      const replacedFields=new Set();
+      for(const e of changes){
+        const allowed={};
+        for(const [field,value] of Object.entries(e.changes||{})){
+          if(x.dayOnlyOverride&&!wantsReplace&&protectedFields.has(field))continue;
+          allowed[field]=value;
+          if(x.dayOnlyOverride&&wantsReplace&&protectedFields.has(field))replacedFields.add(field);
+        }
+        Object.assign(patch,allowed);
+        if(Object.hasOwn(allowed,'assignedTo')){
+          patch.assignedName=names.get(allowed.assignedTo)||'Unassigned';
+          if(x.dayOnlyOverride&&wantsReplace)replacedFields.add('assignedName');
+        }
+        if(allowed.active===false&&x.status!=='cancelled')Object.assign(patch,{status:'cancelled',cancelReason:'Removed from current schedule',cancelledAt:serverTimestamp()});
+        if(allowed.active===true&&x.status==='cancelled'&&x.cancelReason==='Removed from current schedule')Object.assign(patch,{status:'pending',cancelledAt:null});
+      }
+      if(renamed.length&&(!x.dayOnlyOverride||wantsReplace||!protectedFields.has('taskName'))){
+        patch.taskName=renamed.at(-1).newName.trim();
+        if(x.dayOnlyOverride&&wantsReplace)replacedFields.add('taskName');
+      }
+      for(const e of life.filter(e=>e.templateTaskId===x.templateTaskId&&x.date>=e.date&&x.date<=recurringReviewEndISO(e.date))){
+        if(x.dayOnlyOverride&&!wantsReplace)continue;
+        if(['end','pause'].includes(e.type)&&(e.type!=='pause'||x.date<=e.until)&&x.status!=='cancelled')Object.assign(patch,{status:'cancelled',cancelReason:'Removed from current schedule',cancelledAt:serverTimestamp()});
+        if(['restart','resume'].includes(e.type)&&x.status==='cancelled'&&x.cancelReason==='Removed from current schedule')Object.assign(patch,{status:'pending',cancelledAt:null});
+        if(x.dayOnlyOverride&&wantsReplace)replacedFields.add('status');
+      }
+      if(x.dayOnlyOverride&&wantsReplace&&replacedFields.size){
+        const remaining=(Array.isArray(x.dayOnlyFields)?x.dayOnlyFields:[]).filter(f=>!replacedFields.has(f));
+        // Unknown legacy overrides are never entirely removed implicitly.
+        patch.dayOnlyOverride=remaining.length>0||!overrideKnown;
+        if(overrideKnown)patch.dayOnlyFields=remaining;
+      }
+      if(Object.keys(patch).length)patches.set(ref.path,{...patch,updatedAt:serverTimestamp(),updatedByUserId:actor?.id||''});
+    }
+    for(const e of entries.filter(e=>['once','skip'].includes(e.scope))){
+      const id=targetDocs.get(`${e.templateTaskId}|${e.date}`),ref=doc(db,'dailyTasks',id),snap=snapByPath.get(ref.path);
+      if(snap.data().status==='completed')throw new Error('A task was completed during review. Nothing saved.');
+      const patch=patches.get(ref.path)||{};
+      if(e.scope==='skip')Object.assign(patch,{status:'cancelled',cancelReason:e.reason||'Skipped for this date',cancelledAt:serverTimestamp()});
+      else{
+        Object.assign(patch,e.changes);
+        if(Object.hasOwn(e.changes,'assignedTo'))patch.assignedName=names.get(e.changes.assignedTo)||'Unassigned';
+        patch.dayOnlyOverride=true;
+        patch.dayOnlyFields=[...new Set([...(snap.data().dayOnlyFields||[]),...Object.keys(e.changes),...(Object.hasOwn(e.changes,'assignedTo')?['assignedName']:[])])];
+      }
+      patches.set(ref.path,{...patch,updatedAt:serverTimestamp(),updatedByUserId:actor?.id||''});
+    }
+    for(const [path,patch] of patches){const ref=allRefs.find(r=>r.path===path);if(ref)tx.update(ref,patch);}
+    tx.set(doc(db,'taskManagerAudit',auditId),{type:'schedule_queue_applied',edits:entries,replaceExceptions,exceptionDecisions,actorId:actor?.id||'',at:serverTimestamp()});
+  });
+  return {changed:entries.length};
+}
+
+
+export async function previewScheduleExceptions(entries){
+  const items=entries.filter(e=>['future','rename','lifecycle'].includes(e.scope));
+  if(!items.length)return [];
+  const ids=[...new Set(items.map(e=>e.templateTaskId))];
+  const snapshots=await getRecurringCandidateDocs(ids.map(templateTaskId=>({templateTaskId})));
+  const result=[];
+  for(const docSnap of snapshots){
+    const row=docSnap.data(),date=row.date;
+    if(!date||date<todayISO()||!row.dayOnlyOverride||['completed','cancelled'].includes(row.status))continue;
+    const eligible=items.some(e=>e.templateTaskId===row.templateTaskId&&(
+      e.scope==='future'&&dayKey(date)===e.day&&date>=e.effectiveFrom&&date<=recurringReviewEndISO(e.effectiveFrom)||
+      e.scope==='rename'&&date>=e.effectiveFrom&&date<=recurringReviewEndISO(e.effectiveFrom)||
+      e.scope==='lifecycle'&&date>=e.date&&date<=recurringReviewEndISO(e.date)
+    ));
+    if(!eligible)continue;
+    result.push({id:docSnap.id,templateTaskId:row.templateTaskId,date,taskName:row.taskName,
+      sourceTime:row.sourceTime,assignedTo:row.assignedTo,assignedName:row.assignedName,
+      slotId:row.slotId,effortMinutes:row.effortMinutes,reportCategory:row.reportCategory,
+      photoRequired:row.photoRequired,dayOnlyFields:row.dayOnlyFields,status:row.status});
+  }
+  return result.sort((a,b)=>a.date.localeCompare(b.date)||a.taskName.localeCompare(b.taskName));
+}
+
